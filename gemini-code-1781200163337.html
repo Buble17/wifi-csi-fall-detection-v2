@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WiFi CSI Fall Detection 3D Simulator</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            color: #fff;
+        }
+        #container {
+            display: flex;
+            width: 100vw;
+            height: 100vh;
+        }
+        #view3d {
+            flex: 2;
+            height: 100%;
+            position: relative;
+        }
+        #sidebar {
+            flex: 1;
+            max-width: 400px;
+            background: rgba(30, 30, 30, 0.85);
+            backdrop-filter: blur(10px);
+            border-left: 2px solid #333;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            box-shadow: -5px 0 15px rgba(0,0,0,0.5);
+            z-index: 10;
+        }
+        h2 { margin-top: 0; color: #00adb5; font-size: 22px; border-bottom: 1px solid #444; padding-bottom: 10px; }
+        h3 { margin: 10px 0; color: #eee; font-size: 16px; }
+        .btn-group { display: flex; gap: 10px; }
+        button {
+            flex: 1;
+            padding: 12px;
+            border: none;
+            border-radius: 6px;
+            background-color: #393e46;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        button:hover { background-color: #4e5561; }
+        button.active { background-color: #00adb5; box-shadow: 0 0 10px #00adb5; }
+        
+        /* AI Panel */
+        #ai-panel {
+            background: #222831;
+            border: 1px solid #393e46;
+            border-radius: 8px;
+            padding: 15px;
+            text-align: center;
+        }
+        #ai-status {
+            font-size: 24px;
+            font-weight: bold;
+            color: #00ff66;
+            margin: 10px 0;
+            text-transform: uppercase;
+            text-shadow: 0 0 8px rgba(0,255,102,0.4);
+        }
+        .progress-bar {
+            background: #393e46;
+            border-radius: 10px;
+            height: 12px;
+            width: 100%;
+            overflow: hidden;
+        }
+        #progress-fill {
+            background: #00adb5;
+            height: 100%;
+            width: 0%;
+            transition: width 0.2s;
+        }
+
+        /* CSI Chart */
+        #chart-container {
+            flex-grow: 1;
+            background: #000;
+            border-radius: 8px;
+            border: 1px solid #333;
+            position: relative;
+            overflow: hidden;
+        }
+        canvas { display: block; }
+        .instructions { font-size: 12px; color: #888; line-height: 1.4; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+    <div id="container">
+        <div id="view3d"></div>
+
+        <div id="sidebar">
+            <h2>Mô phỏng WiFi CSI & AI</h2>
+            <p class="instructions">Mô phỏng sự thay đổi của sóng WiFi CSI khi con người tương tác trong phòng và cách mô hình AI nhận diện té ngã.</p>
+            
+            <h3>Hành động của thực thể:</h3>
+            <div class="btn-group">
+                <button id="btn-idle" class="active" onclick="changeState('idle')">Đứng yên</button>
+                <button id="btn-walk" onclick="changeState('walk')">Đi bộ</button>
+                <button id="btn-fall" onclick="changeState('fall')">Té ngã</button>
+            </div>
+
+            <div id="ai-panel">
+                <h3>KẾT QUẢ PHÂN TÍCH AI (CSI)</h3>
+                <div id="ai-status">Bình thường</div>
+                <div style="margin-bottom: 5px; font-size: 13px; color: #aaa;">Độ tin cậy: <span id="conf-val">98%</span></div>
+                <div class="progress-bar"><div id="progress-fill" style="width: 98%;"></div></div>
+            </div>
+
+            <h3>Tín hiệu WiFi CSI (Biên độ amplitude):</h3>
+            <div id="chart-container">
+                <canvas id="csiChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- CẤU HÌNH THREE.JS (MÔ PHỎNG 3D) ---
+        let scene, camera, renderer, controls;
+        let wifiTx, wifiRx, human, wifiLines = [];
+        let currentState = 'idle'; // idle, walk, fall
+        let humanTime = 0;
+
+        function init3D() {
+            const container = document.getElementById('view3d');
+            
+            // Khởi tạo Scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x141414);
+            scene.fog = new THREE.FogExp2(0x141414, 0.03);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+            camera.position.set(0, 10, 15);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.shadowMap.enabled = true;
+            container.appendChild(renderer.domElement);
+
+            // Controls
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.maxPolarAngle = Math.PI / 2 - 0.05; // Không cho camera chui xuống sàn
+
+            // Ánh sáng
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+            scene.add(ambientLight);
+            
+            const dirLight = new THREE.DirectionalLight(0x00adb5, 0.8);
+            dirLight.position.set(10, 20, 10);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // Sàn nhà (Căn phòng)
+            const floorGeo = new THREE.PlaneGeometry(16, 12);
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.8 });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            // Lưới sàn cho đẹp mắt kỹ thuật
+            const grid = new THREE.GridHelper(16, 16, 0x00adb5, 0x333333);
+            grid.position.y = 0.01;
+            scene.add(grid);
+
+            // Thiết bị WiFi Router (Phát - Tx) và Client (Nhận - Rx)
+            const boxGeo = new THREE.BoxGeometry(0.4, 0.4, 0.2);
+            const txMat = new THREE.MeshBasicMaterial({ color: 0xff0055 });
+            const rxMat = new THREE.MeshBasicMaterial({ color: 0x00ff66 });
+
+            wifiTx = new THREE.Mesh(boxGeo, txMat);
+            wifiTx.position.set(-7, 2, -4);
+            scene.add(wifiTx);
+
+            wifiRx = new THREE.Mesh(boxGeo, rxMat);
+            wifiRx.position.set(7, 1.5, 4);
+            scene.add(wifiRx);
+
+            // Tạo các đường mô phỏng sóng WiFi (Đa đường - Multipath)
+            createWifiPaths();
+
+            // Khởi tạo Vật thể Người (Cơ bản bằng các khối)
+            human = new THREE.Group();
+            
+            const bodyGeo = new THREE.CylinderGeometry(0.3, 0.2, 1.4, 8);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.5 });
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 0.7;
+            body.castShadow = true;
+            human.add(body);
+
+            const headGeo = new THREE.SphereGeometry(0.25, 16, 16);
+            const headMat = new THREE.MeshStandardMaterial({ color: 0xffdbac });
+            const head = new THREE.Mesh(headGeo, headMat);
+            head.position.y = 1.6;
+            head.castShadow = true;
+            human.add(head);
+
+            human.position.set(0, 0, 0);
+            scene.add(human);
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // Tạo các đường truyền sóng không gian giữa Tx và Rx
+        function createWifiPaths() {
+            const numPaths = 8;
+            for(let i=0; i<numPaths; i++) {
+                const points = [];
+                points.push(wifiTx.position);
+                
+                // Các điểm uốn tạo hiệu ứng phản xạ qua trần, tường, sàn
+                let midPoint;
+                if(i === 0) {
+                    midPoint = new THREE.Vector3(0, 1.7, 0); // Đường truyền thẳng (LOS)
+                } else {
+                    midPoint = new THREE.Vector3(
+                        (Math.random() - 0.5) * 8,
+                        0.1 + Math.random() * 5,
+                        (Math.random() - 0.5) * 6
+                    );
+                }
+                points.push(midPoint);
+                points.push(wifiRx.position);
+
+                const curve = new THREE.CatmullRomCurve3(points);
+                const geometry = new THREE.BufferGeometry().setFromPoints(curve.getPoints(50));
+                
+                // Chất liệu phát sáng dạng neon cho sóng
+                const material = new THREE.LineBasicMaterial({
+                    color: 0x00ffff,
+                    transparent: true,
+                    opacity: 0.3
+                });
+                
+                const line = new THREE.Line(geometry, material);
+                scene.add(line);
+                wifiLines.push({ mesh: line, baseOpacity: 0.15 + Math.random()*0.2, seed: Math.random() * 100 });
+            }
+        }
+
+        function onWindowResize() {
+            const container = document.getElementById('view3d');
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        // --- CẤU HÌNH ĐỒ THỊ 2D (MÔ PHỎNG DỮ LIỆU CSI) ---
+        const canvas = document.getElementById('csiChart');
+        const ctx = canvas.getContext('2d');
+        let csiData = Array(100).fill(50); // Mảng lưu trữ dữ liệu đồ thị biên độ CSI
+
+        function resizeCanvas() {
+            canvas.width = canvas.parentElement.clientWidth;
+            canvas.height = canvas.parentElement.clientHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function updateCSIChart(noiseLevel) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Vẽ lưới nền đồ thị
+            ctx.strokeStyle = '#222';
+            ctx.lineWidth = 1;
+            for(let i = 0; i < canvas.height; i += 30) {
+                ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(canvas.width, i); ctx.stroke();
+            }
+
+            // Thêm dữ liệu mới tùy thuộc trạng thái hành động
+            let baseValue = canvas.height / 2;
+            let noise = (Math.random() - 0.5) * noiseLevel;
+            
+            // Tạo sóng sin giả lập tín hiệu nền
+            let sineBase = Math.sin(Date.now() * 0.005) * (noiseLevel * 0.2);
+            let newValue = baseValue + sineBase + noise;
+
+            csiData.push(newValue);
+            if(csiData.length > 150) csiData.shift();
+
+            // Vẽ đường dữ liệu CSI cường độ tín hiệu
+            ctx.beginPath();
+            ctx.strokeStyle = '#00ff66';
+            if (currentState === 'fall') ctx.strokeStyle = '#ff0055';
+            ctx.lineWidth = 2;
+
+            for(let i = 0; i < csiData.length; i++) {
+                let x = (canvas.width / (csiData.length - 1)) * i;
+                let y = csiData[i];
+                if(i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+
+        // --- ĐIỀU KHIỂN LOGIC VÀ TRẠNG THÁI AI ---
+        function changeState(state) {
+            currentState = state;
+            // Cập nhật giao diện UI nút bấm
+            document.querySelectorAll('.btn-group button').forEach(b => b.classList.remove('active'));
+            document.getElementById(`btn-${state}`).classList.add('active');
+            
+            if(state !== 'fall') {
+                humanTime = 0; // Reset thời gian chuyển động ngã
+            }
+        }
+
+        function updateAIStatus() {
+            const statusText = document.getElementById('ai-status');
+            const confVal = document.getElementById('conf-val');
+            const progressFill = document.getElementById('progress-fill');
+
+            if(currentState === 'idle') {
+                statusText.innerText = "Bình thường (Đứng yên)";
+                statusText.style.color = "#00ff66";
+                let conf = 95 + Math.floor(Math.random() * 4);
+                confVal.innerText = conf + "%";
+                progressFill.style.width = conf + "%";
+                progressFill.style.backgroundColor = "#00adb5";
+            } else if (currentState === 'walk') {
+                statusText.innerText = "Bình thường (Đi bộ)";
+                statusText.style.color = "#00ffff";
+                let conf = 90 + Math.floor(Math.random() * 7);
+                confVal.innerText = conf + "%";
+                progressFill.style.width = conf + "%";
+                progressFill.style.backgroundColor = "#00adb5";
+            } else if (currentState === 'fall') {
+                // Giả lập AI mất 0.5 giây trễ để nhận diện cú ngã dữ dội
+                if(humanTime > 0.5) {
+                    statusText.innerText = "⚠️ CẢNH BÁO: TÉ NGÃ!";
+                    statusText.style.color = "#ff0055";
+                    let conf = 97 + Math.floor(Math.random() * 3);
+                    confVal.innerText = conf + "%";
+                    progressFill.style.width = conf + "%";
+                    progressFill.style.backgroundColor = "#ff0055";
+                } else {
+                    statusText.innerText = "Đang phân tích biến động...";
+                    statusText.style.color = "#ffaa00";
+                }
+            }
+        }
+
+        // --- VÒNG LẶP CHÍNH (ANIMATION LOOP) ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            const time = Date.now() * 0.001;
+
+            let noiseLevel = 10; // Mức độ nhiễu tín hiệu WiFi mặc định khi đứng yên
+
+            // Logic xử lý hành động Thực Thể Người trong Không Gian 3D
+            if(currentState === 'idle') {
+                // Người đứng yên nhịp thở nhẹ
+                human.position.set(0, 0, 0);
+                human.rotation.set(0, 0, 0);
+                human.children[0].scale.set(1, 1 + Math.sin(time*3)*0.02, 1);
+                noiseLevel = 8;
+            } 
+            else if(currentState === 'walk') {
+                // Người đi bộ quanh phòng tuần hoàn dạng hình elip
+                human.position.x = Math.sin(time * 1.5) * 3;
+                human.position.z = Math.cos(time * 1.5) * 2;
+                human.rotation.y = time * 1.5 + Math.PI/2;
+                // Nhấp nhô cơ thể bước đi
+                human.position.y = Math.abs(Math.sin(time * 6)) * 0.15;
+                noiseLevel = 35; // Đi bộ gây nhiễu động WiFi mạnh hơn liên tục
+            } 
+            else if(currentState === 'fall') {
+                humanTime += delta;
+                // Diễn hoạt cú ngã (Góc xoay người đổ xuống sàn nhanh chóng)
+                if(human.rotation.z > -Math.PI/2) {
+                    human.rotation.z -= delta * 4.5; // Tốc độ ngã nhanh chóng
+                    if(human.position.y > 0.1) human.position.y -= delta * 2;
+                    noiseLevel = 85; // Cú té ngã tạo biến động CSI cực đại (Anomaly)
+                } else {
+                    // Đã ngã xuống sàn hoàn toàn nằm im
+                    human.rotation.z = -Math.PI/2;
+                    human.position.y = 0.2;
+                    noiseLevel = 12; // Sau khi ngã nằm im tín hiệu phẳng lại
+                }
+            }
+
+            // Gợn sóng hiệu ứng các đường WiFi CSI chuyển động co giãn biểu thị tần số sóng
+            wifiLines.forEach((lineObj) => {
+                let wave = Math.sin(time * 5 + lineObj.seed) * 0.05;
+                lineObj.mesh.material.opacity = lineObj.baseOpacity + (noiseLevel/120) * Math.sin(time * 20);
+                
+                // Nếu người ở gần tâm, các đường sóng giao thoa mạnh đổi màu sắc neon
+                if (currentState === 'fall' && humanTime < 0.8) {
+                    lineObj.mesh.material.color.setHex(0xff0055);
+                } else if(currentState === 'walk') {
+                    lineObj.mesh.material.color.setHex(0x00ffaa);
+                } else {
+                    lineObj.mesh.material.color.setHex(0x00bfff);
+                }
+            });
+
+            // Cập nhật Đồ thị CSI & Giao diện AI
+            updateCSIChart(noiseLevel);
+            updateAIStatus();
+
+            // Cập nhật Three.js Camera điều khiển liên tục
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        // Khởi chạy hệ thống ứng dụng mô phỏng
+        init3D();
+        animate();
+    </script>
+</body>
+</html>
